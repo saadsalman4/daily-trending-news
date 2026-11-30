@@ -33,6 +33,7 @@ src/
     category/[slug]/page.tsx    full section pages
     settings/page.tsx           notification settings ("Alerts")
     api/cron/fetch-news/        the twice-daily ingest job
+    api/cron/cleanup/           weekly deletion of articles and images from before this week
     api/push/                   subscribe / preferences / test notification
   components/                   article cards, nav, notification settings UI
   lib/
@@ -57,6 +58,9 @@ Vercel Cron (08:00 + 20:00 PKT)
          5. insert into Postgres, refresh the site cache
          6. push: one alert per breaking story (max 4), then a short brief
          7. delete articles/images older than RETENTION_DAYS
+Vercel Cron (Sunday 09:00 PKT)
+   └─► GET /api/cron/cleanup
+         delete article rows, fetch logs, and storage files from before Monday 00:00 UTC
 ```
 
 - **Breaking detection** (`src/lib/ingest/scoring.ts`): a headline scores points for words like *killed, explosion, missile, crash, emergency landing, earthquake, airspace closed*, and more points when several outlets run the same story. Hard-news sections (World, Middle East, Aviation) get a boost, while Tech, AI and Science get a penalty. A score of 7 or more marks it as breaking.
@@ -99,8 +103,14 @@ Push notifications need HTTPS. Use `npx next dev --experimental-https` to test t
 ## Customizing
 - **Feeds / sections:** `src/lib/categories.ts`
 - **What counts as breaking:** `src/lib/ingest/scoring.ts` (`SEVERE` keywords, `BREAKING_THRESHOLD`)
-- **Schedule:** `vercel.json`. Times are UTC: `0 3` = 08:00 PKT and `0 15` = 20:00 PKT (UTC+5). On the Hobby plan each cron job runs at most once a day and may fire any time within that hour, which is why there are two jobs instead of one `*/12` job.
+- **Schedule:** `vercel.json`. Times are UTC: `0 3` = 08:00 PKT and `0 15` = 20:00 PKT (UTC+5). On the Hobby plan each cron job runs at most once a day and may fire any time within that hour, which is why there are two fetch jobs instead of one `*/12` job. Cleanup is `0 4 * * 0` (Sunday 09:00 PKT).
 - **Max breaking alerts per run:** `MAX_BREAKING_PUSHES` in `src/lib/ingest/run.ts`
 
 ## Storage budget
-Each run stores roughly 100–250 new articles with images. The default 14-day retention keeps image storage at a few hundred MB, well within Supabase's free 1 GB.
+Each run stores roughly 100–250 new articles with images. The ingest still drops anything older than `RETENTION_DAYS` (default 14) when it finishes in time. That pass only deletes files still attached to an article row, so leftovers pile up in the `article-images` bucket.
+
+A separate job, `GET /api/cron/cleanup`, runs every Sunday at 09:00 PKT. It keeps the current week (Monday 00:00 UTC through now) and deletes older day folders in Storage, plus matching article rows and fetch logs. Push subscriptions are not touched. If a backlog is large enough that one run hits the time limit, the response has `"done": false`; run it again and it continues:
+
+```bash
+curl -H "Authorization: Bearer YOUR_CRON_SECRET" https://YOUR-APP.vercel.app/api/cron/cleanup
+```
